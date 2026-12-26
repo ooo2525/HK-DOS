@@ -1,2 +1,17 @@
 # HK-DOS
-DOS (Disk Operating System) for the IBM PC designed to be PC DOS 1.0 compatible.
+DOS (Disk Operating System) for the IBM PC designed to be MS-DOS compatible.  
+Currently HK-DOS has a kernel and bootloader the command interpreter (COMMAND.COM) and additional utilities are in deveplopment.  
+
+# GOAL
+We want to make a permissively licensed PC- / MS-DOS compatible OS (Operating System).  
+The reason we chose PC-DOS 1.0 as our first compability goal is simple we want the first version to have a small source and simple scope.  
+We would like to be also compatible to other versions of MS-DOS.  
+
+# Contributing
+First of all thanks for your interest in HK-DOS.  
+We are open Contributions in all areas including code and documentation.  
+Some areas you could contribute in are contribuitng to MS-DOS compability in any part of the Code and Contributing simple external utilities to the project.  
+By contributing you are agreeing to your contributions being released under the MIT license.  
+
+# Licensing
+This project is under the MIT license.
