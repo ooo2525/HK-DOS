@@ -17,7 +17,7 @@ By contributing you are agreeing to your contributions being released under the 
 This project is under the MIT license.  
 
 # Building from source
-To get a wokring build of this project you need to provide you own COMMAND.COM.  
+To get a working build of this project you need to provide you own COMMAND.COM.  
 We only tested building HK-DOS in linux.  
 To build HK-DOS run ./build.sh COMMAND.COM.  
 To run HK-DOS run ./run.sh.  
