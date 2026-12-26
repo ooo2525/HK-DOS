@@ -10,11 +10,15 @@ We would like to be also compatible to other versions of MS-DOS.
 # Contributing
 First of all thanks for your interest in HK-DOS.  
 We are open Contributions in all areas including code and documentation.  
-Some areas you could contribute in are contribuitng to MS-DOS compability in any part of the Code and Contributing simple external utilities to the project.  
+Some areas you could contribute in are contribuitng to MS-DOS compability in any part of the Code and Contributing simple external utilities to the project. 
+Please only contribute working and tested code.  
 By contributing you are agreeing to your contributions being released under the MIT license.  
 
 # Licensing
 This project is under the MIT license.  
+
+# Using AI for contributions
+Using AI for contributions is completely allowed in fact some of the code in this project is already AI written.  
 
 # Building from source
 To get a working build of this project you need to provide your own COMMAND.COM.  
