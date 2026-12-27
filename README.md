@@ -21,7 +21,6 @@ This project is under the MIT license.
 Using AI for contributions is completely allowed in fact some of the code in this project is already AI written.  
 
 # Building from source
-To get a working build of this project you need to provide your own COMMAND.COM.  
 We only tested building HK-DOS in linux.  
-To build HK-DOS run ./build.sh COMMAND.COM.  
+To build HK-DOS run ./build.sh.  
 To run HK-DOS run ./run.sh.  
