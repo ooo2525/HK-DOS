@@ -58,6 +58,19 @@ abs_rw: push es
         mov es, ax
         clc
         jcxz .done
+        push es
+        push bx
+        push dx
+        push cs
+        pop es
+        mov bx, secbuf
+        mov ax, si
+        mov ah, 2
+        mov dx, 1
+        call disk_raw
+        pop dx
+        pop bx
+        pop es
 .loop:  mov ax, si
         and ax, 0x00FF          ; drive
         or ax, bp               ; operation

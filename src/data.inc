@@ -15,7 +15,7 @@ devtab: db 'CON     ',0, 'AUX     ',1, 'PRN     ',2, 'NUL     ',3
         db 'LST     ',2, 'COM1    ',1, 'LPT1    ',2
 devtab_end:
 mdays:  db 31,28,31,30,31,30,31,31,30,31,30,31
-m_banner: db 13,10,'HK-DOS kernel 1.0',13,10,0
+m_banner: db 13,10,'HK-DOS kernel 1.1',13,10,0
 m_nocom:  db 13,10,'Error in loading Command Interpreter',13,10,0
 m_div:    db 13,10,'Divide overflow',13,10,0
 m_derr:   db 13,10,'Disk error',13,10,0
@@ -52,6 +52,13 @@ d_bounce: resb 1
 d_stat:   resb 1
 fat_valid: resb 2
 fat_dirty: resb 2
+d_lba:    resw 1
+maxclus:  resw 1
+ndir:     resw 1
+mapfn:    resw 1
+media:    resb 4
+spc:      resb 1
+secoff:   resb 1
 drive:    resb 1
 curdrv:   resb 1
 ndrv:     resb 1

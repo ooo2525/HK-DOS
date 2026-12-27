@@ -1,4 +1,4 @@
-; HK-DOS COMMAND.COM - PC DOS 1.0 style command interpreter
+; HK-DOS COMMAND.COM - PC DOS 1.1 style command interpreter
 ; build: nasm -f bin command.asm -o COMMAND.COM
         cpu 8086
         org 0x100
@@ -40,7 +40,6 @@ start:  mov sp, stack_top
         mov dx, tsr
         mov ax, 0x2527
         int 0x21
-        SAY m_banner
         mov si, autoexec        ; AUTOEXEC.BAT replaces the date prompt
         mov di, batfcb
         mov cx, 12
@@ -50,8 +49,12 @@ start:  mov sp, stack_top
         or al, al
         jnz .date
         mov byte [batch], 1
-        jmp main
-.date:  call askdate
+        jmp short .hello
+.date:  call showdate          ; no AUTOEXEC.BAT: ask date and time
+        call askdate
+        call showtime
+        call asktime
+.hello: SAY m_banner
         jmp main
 
 ; --- return points and handlers ---------------------------------
@@ -268,7 +271,30 @@ c_pause:
         SAY m_crlf
         ret
 
-c_dir:  cmp byte [ok1], 0xFF
+c_dir:  mov si, [tailptr]       ; take the switches out of the line
+        mov di, argbuf
+        mov byte [wide], 0
+        mov byte [paged], 0
+.sw:    lodsb
+        cmp al, '/'
+        jne .keep
+        lodsb
+        and al, 0xDF
+        cmp al, 'W'
+        jne .np
+        mov byte [wide], 1
+        mov al, ' '
+        jmp short .keep
+.np:    cmp al, 'P'
+        jne .badsw
+        mov byte [paged], 1
+        mov al, ' '
+.keep:  stosb
+        cmp al, 13
+        jne .sw
+        mov word [tailptr], argbuf
+        call parseargs
+        cmp byte [ok1], 0xFF
         je baddrive
         cmp byte [fcb1+1], ' '
         jne .n
@@ -283,27 +309,40 @@ c_dir:  cmp byte [ok1], 0xFF
         mov al, '?'
         rep stosb
 .e:     mov word [count], 0
+        mov byte [column], 0
+        mov byte [rows], 23
         mov dx, fcb1
         DOS 0x11
 .l:     or al, al
         jnz .end
+        inc word [count]
         mov si, dtabuf+1
         mov cx, 8
         call putn
         call space
         mov cx, 3
         call putn
-        mov ax, [dtabuf+29]
+        cmp byte [wide], 0
+        je .long
+        inc byte [column]
+        cmp byte [column], 5
+        jae .nl
+        mov dl, 9
+        DOS 2
+        jmp .nx
+.long:  mov ax, [dtabuf+29]
         mov dx, [dtabuf+31]
         call putnum
+        mov bx, [dtabuf+25]     ; date
+        or bx, bx
+        jz .nl
         call space
         call space
-        mov bx, [dtabuf+25]
-        mov ax, bx              ; month
+        mov ax, bx
         mov cl, 5
         shr ax, cl
         and ax, 15
-        call two
+        call twosp
         call dash
         mov ax, bx
         and ax, 31
@@ -318,19 +357,66 @@ c_dir:  cmp byte [ok1], 0xFF
         mov al, ah
         xor ah, ah
         call two
-        SAY m_crlf
-        inc word [count]
-        mov dx, fcb1
+        mov bx, [dtabuf+23]     ; time
+        or bx, bx
+        jz .nl
+        call space
+        call space
+        mov ax, bx
+        mov cl, 11
+        shr ax, cl              ; hour
+        mov bp, 'a'
+        cmp al, 12
+        jb .am
+        mov bp, 'p'
+        sub al, 12
+.am:    or al, al
+        jnz .h
+        mov al, 12
+.h:     call twosp
+        mov dl, ':'
+        DOS 2
+        mov ax, bx
+        mov cl, 5
+        shr ax, cl
+        and ax, 63
+        call two
+        mov dx, bp
+        DOS 2
+.nl:    SAY m_crlf
+        mov byte [column], 0
+        cmp byte [paged], 0
+        je .nx
+        dec byte [rows]
+        jnz .nx
+        mov byte [rows], 23
+        call c_pause
+.nx:    mov dx, fcb1
         DOS 0x12
         jmp .l
 .end:   cmp word [count], 0
         je notfound
-        mov ax, [count]
+        cmp byte [column], 0
+        je .f
+        SAY m_crlf
+.f:     mov ax, [count]
         xor dx, dx
         call putnum
         SAY m_files
         ret
+.badsw: SAY m_switch
+        ret
 
+twosp:  xor ah, ah
+        cmp al, 10              ; AL < 100, leading blank
+        jae two
+        push ax
+        call space
+        pop ax
+        add al, '0'
+        mov dl, al
+        DOS 2
+        ret
 putn:   lodsb
         mov dl, al
         DOS 2
@@ -456,39 +542,251 @@ c_type: cmp byte [ok1], 0
 .bad:   SAY m_param
         ret
 
-; COPY source [destination]
-c_copy: cmp byte [ok1], 0xFF
+; COPY [/A|/B] source[+source...] [destination] [/V]
+; table entry: drive, 11 name bytes, mode (0 default 1 /A 2 /B), '+' flag
+ENT     equ 16
+MAXENT  equ 8
+E_MODE  equ 12
+E_PLUS  equ 13
+c_copy: mov si, [tailptr]
+        xor ax, ax
+        mov [nent], al
+        mov [mode], al
+        mov [plus], al
+        mov [vflag], al
+        mov [anyplus], al
+        mov [count], ax
+        mov [copyerr], al
+.tok:   lodsb
+        cmp al, 13
+        je .parsed
+        cmp al, ' '
+        jbe .tok
+        cmp al, ','
+        je .tok
+        cmp al, ';'
+        je .tok
+        cmp al, '+'
+        jne .nplus
+        mov byte [plus], 1
+        mov byte [anyplus], 1
+        jmp .tok
+.nplus: cmp al, '/'
+        jne .name
+        lodsb
+        and al, 0xDF
+        cmp al, 'V'
+        jne .nv
+        mov byte [vflag], 1
+        jmp .tok
+.nv:    mov ah, 1
+        cmp al, 'A'
+        je .setm
+        mov ah, 2
+        cmp al, 'B'
+        je .setm
+        SAY m_switch
+        ret
+.setm:  mov [mode], ah
+        cmp byte [nent], 0      ; a switch also covers the file before it
+        je .tok
+        mov al, [nent]
+        dec al
+        call entry_di
+        mov [di+E_MODE], ah
+        jmp .tok
+.name:  dec si
+        cmp byte [nent], MAXENT
+        jae c_erase.inv
+        mov al, [nent]
+        call entry_di
+        push di
+        mov ax, 0x2901
+        int 0x21
+        pop di
+        cmp al, 0xFF
         je baddrive
-        cmp byte [ok2], 0xFF
-        je baddrive
-        cmp byte [fcb1+1], ' '
-        je c_erase.inv
-        cmp byte [fcb2+1], ' '  ; no name: keep the source names
-        jne .havedst
-        mov di, fcb2+1
+        cmp byte [di+1], ' '    ; "B:" alone means *.*
+        jne .has
+        push di
+        inc di
         mov cx, 11
         mov al, '?'
         rep stosb
-.havedst:
-        mov word [count], 0
-        mov si, fcb1            ; a device is not in the directory
+        pop di
+.has:   mov al, [mode]
+        mov [di+E_MODE], al
+        mov al, [plus]
+        mov [di+E_PLUS], al
+        mov byte [plus], 0
+        inc byte [nent]
+.junk:  mov al, [si]
+        cmp al, 13
+        je .tok
+        cmp al, ' '
+        jbe .tok
+        cmp al, '+'
+        je .tok
+        cmp al, '/'
+        je .tok
+        cmp al, ','
+        je .tok
+        inc si
+        jmp .junk
+.parsed:
+        cmp byte [nent], 0
+        je .missing
+        ; the destination is a last entry that no '+' joined
+        mov al, [nent]
+        mov [nsrc], al
+        mov byte [hasdst], 0
+        cmp al, 2
+        jb .shape
+        dec al
+        call entry_di
+        cmp byte [di+E_PLUS], 0
+        jne .shape
+        mov [nsrc], al
+        mov byte [hasdst], 1
+        mov si, di
+        mov di, dstpat
+        mov cx, ENT
+        rep movsb
+.shape: mov al, 1               ; everything after the first needs '+'
+.chk:   cmp al, [nsrc]
+        jae .ok
+        push ax
+        call entry_di
+        cmp byte [di+E_PLUS], 0
+        pop ax
+        je c_erase.inv
+        inc al
+        jmp .chk
+.ok:    cmp byte [hasdst], 0
+        jne .hd
+        mov di, dstpat          ; none given: *.* on the current drive
+        xor al, al
+        stosb
+        mov al, '?'
+        mov cx, 11
+        rep stosb
+        mov al, [mode]
+        stosb
+        cmp byte [anyplus], 0   ; "a+b" appends to the first source
+        je .hd
+        mov si, ents
+        mov di, dstpat
+        mov cx, ENT
+        rep movsb
+.hd:    ; concatenate?
+        mov al, [anyplus]
+        mov si, ents+1
+        call isambig
+        mov ah, al              ; AH = first source ambiguous
+        mov al, [anyplus]
+        or al, al
+        jnz .conc
+        or ah, ah
+        jz .conc                ; no
+        mov si, dstpat+1
+        push ax
+        call isambig
+        mov bl, al
+        pop ax
+        xor al, al
+        or bl, bl
+        jnz .conc
+        mov al, 1
+.conc:  mov [concat], al
+        cmp byte [vflag], 0
+        je .go
+        mov ax, 0x2E01
+        int 0x21
+.go:    mov byte [dstopen], 0
+        cmp byte [concat], 0
+        je .each
+        mov si, dstpat+1
+        call isambig
+        or al, al
+        jnz .each
+        ; one destination: every match of every source, in order
+        mov byte [idx], 0
+.all:   mov al, [idx]
+        call spec_from_entry
+        mov word [visit], visit_one
+        call foreach
+        inc byte [idx]
+        mov al, [idx]
+        cmp al, [nsrc]
+        jb .all
+        jmp short .end
+.each:  mov al, 0
+        call spec_from_entry
+        mov word [visit], per_match
+        call foreach
+.end:
+        cmp byte [dstopen], 0
+        je .total
+        call finish
+.total: mov ax, 0x2E00
+        int 0x21
+        cmp word [count], 0
+        jne .t
+        cmp byte [copyerr], 0
+        je notfound
+.t:     mov ax, [count]
+        xor dx, dx
+        call putnum
+        SAY m_copied
+        ret
+.missing:
+        SAY m_missing
+        ret
+
+; AL = entry number -> DI
+entry_di:
+        push ax
+        push cx
+        mov cl, 4
+        xor ah, ah
+        shl ax, cl
+        add ax, ents
+        mov di, ax
+        pop cx
+        pop ax
+        ret
+; AL=1 if the 11 bytes at SI contain '?'
+isambig:
+        mov cx, 11
+.l:     lodsb
+        cmp al, '?'
+        je .y
+        loop .l
+        mov al, 0
+        ret
+.y:     mov al, 1
+        ret
+
+; call [visit] with srcfcb opened, for every match of specfcb
+foreach:
+        mov si, specfcb         ; devices are not in the directory
         mov di, srcfcb
         mov cx, 12
         rep movsb
         mov dx, srcfcb
         DOS 0x0F
         or al, al
-        jnz .search
+        jnz .s
         test byte [srcfcb+24], 0x80
-        jz .search
-        call copyone
-        jmp .total
-.search:
-        mov dx, fcb1
+        jz .s
+        jmp [visit]
+.s:     mov dx, dtabuf
+        DOS 0x1A
+        mov dx, specfcb
         DOS 0x11
-.next:  or al, al
-        jnz .total
-        mov al, [dtabuf]        ; build the source FCB from the match
+.l:     or al, al
+        jnz .r
+        mov al, [dtabuf]
         mov [srcfcb], al
         mov si, dtabuf+1
         mov di, srcfcb+1
@@ -497,74 +795,184 @@ c_copy: cmp byte [ok1], 0xFF
         mov dx, srcfcb
         DOS 0x0F
         or al, al
-        jnz .total
-        call copyone
-        jc .total
-        mov dx, dtabuf          ; copyone moved the DTA
+        jnz .r
+        call [visit]
+        jc .r
+        mov dx, dtabuf
         DOS 0x1A
-        mov dx, fcb1
+        mov dx, specfcb
         DOS 0x12
-        jmp .next
-.total: cmp word [count], 0
-        jne .t
-        cmp byte [copyerr], 0
-        je notfound
-.t:     mov byte [copyerr], 0
-        mov ax, [count]
-        xor dx, dx
-        call putnum
-        SAY m_copied
-        ret
+        jmp .l
+.r:     ret
 
-; srcfcb is open. CF=1: stop
-copyone:
-        mov al, [fcb2]          ; destination drive
+; DI = FCB, SI = pattern entry: '?' taken from the current first match
+buildfcb:
+        mov al, [si]
         or al, al
         jnz .d
         DOS 0x19
         inc al
-.d:     mov [dstfcb], al
-        xor bx, bx              ; destination name from the pattern
-.n:     mov al, [fcb2+1+bx]
+.d:     stosb
+        inc si
+        xor bx, bx
+.n:     lodsb
         cmp al, '?'
         jne .s
-        mov al, [srcfcb+1+bx]
-.s:     mov [dstfcb+1+bx], al
+        mov al, [first+1+bx]
+.s:     stosb
         inc bx
         cmp bx, 11
         jb .n
-        test byte [srcfcb+24], 0x80
-        jnz .open
+        ret
+
+; one match of the first source
+per_match:
         mov si, srcfcb
-        mov di, dstfcb
+        mov di, first
         mov cx, 12
-        repe cmpsb
-        jne .open
-        SAY m_self
+        rep movsb
+        cmp byte [concat], 0
+        je .single
+        ; "*.lst+*.ref *.prn": one destination per first match
+        mov al, [ents+E_MODE]
+        call append
+        jc .stop
+        mov byte [idx], 1
+.m:     mov al, [idx]
+        cmp al, [nsrc]
+        jae .mdone
+        call entry_di
+        mov al, [di+E_MODE]
+        mov [curmode], al
+        call open_extra
+        inc byte [idx]
+        jmp .m
+.mdone: jmp short .close
+.single:
+        mov al, [ents+E_MODE]
+        call append
+        jc .stop
+.close: cmp byte [dstopen], 0
+        je .cont
+        call finish
+.cont:  clc
+        ret
+.stop:  stc
+        ret
+
+; entry AL becomes the search pattern and the current mode
+spec_from_entry:
+        call entry_di
+        mov al, [di+E_MODE]
+        mov [curmode], al
+        mov si, di
+        mov di, specfcb
+        mov cx, 12
+        rep movsb
+        ret
+visit_one:
+        mov al, [curmode]
+        jmp append
+
+; append the file named by entry [idx], '?' filled from the first match
+open_extra:
+        mov al, [idx]
+        call entry_di
+        mov si, di
+        mov di, srcfcb
+        call buildfcb
+        mov dx, srcfcb
+        DOS 0x0F
+        or al, al
+        jnz .r
+        mov al, [curmode]
+        call append
+.r:     ret
+; ASCII if /A, or no switch while concatenating
+isascii:                        ; AL = mode -> ZF=0 for ASCII
+        cmp al, 1
+        je .y
+        cmp al, 2
+        je .n
+        cmp byte [concat], 0
+        jne .y
+.n:     xor al, al
+        ret
+.y:     or al, 1
+        ret
+
+; append the open srcfcb (mode AL) to the destination. CF=1 give up
+append: call isascii
+        mov al, 0
+        jz .m
+        mov al, 1
+.m:     test byte [srcfcb+24], 0x80
+        jz .m2
+        mov al, 1               ; a device always ends at ^Z
+.m2:    mov [srcasc], al
+        mov byte [selfsrc], 0
+        cmp byte [dstopen], 0
+        jne .have
+        ; open the destination now that there is something to copy
+        mov si, dstpat
+        mov di, dstfcb
+        call buildfcb
+        mov dx, dstfcb
+        DOS 0x0F
+        mov [existed], al       ; 0 = it was there
+        call isself
+        jne .create
+        cmp byte [concat], 0
+        je .self
+        ; the first source is the destination: append in place
+        mov byte [dstopen], 1
+        call rewind_dst
+        call find_end
+        clc
+        ret
+.create:
+        mov dx, dstfcb
+        DOS 0x16
+        or al, al
+        jnz .fail
+        mov byte [dstopen], 1
+        call rewind_dst
+        jmp short .copy
+.have:  call isself
+        jne .copy
+        cmp byte [existed], 0
+        jne .skip               ; our own new file showing up in *.*
+        SAY m_lost
+.skip:  clc
+        ret
+.self:  SAY m_self
         mov byte [copyerr], 1
         clc
         ret
-.open:  mov dx, dstfcb
-        DOS 0x16
-        or al, al
-        jnz .full
+.fail:  SAY m_create
+        mov byte [copyerr], 1
+        stc
+        ret
+.copy:  mov ax, [srcfcb+20]
+        mov [sdate], ax
+        mov ax, [srcfcb+22]
+        mov [stime], ax
+        mov al, [srcfcb+24]
+        mov [sdev], al
         mov word [srcfcb+14], 1
-        mov word [dstfcb+14], 1
         xor ax, ax
         mov [srcfcb+33], ax
         mov [srcfcb+35], ax
-        mov [dstfcb+33], ax
-        mov [dstfcb+35], ax
-        mov dx, buffer
+.l:     mov dx, buffer
         DOS 0x1A
-.l:     mov cx, BUFSIZE
+        mov cx, BUFSIZE
         mov dx, srcfcb
         DOS 0x27
-        jcxz .close
+        jcxz .ok
         mov byte [last], 0
-        test byte [srcfcb+24], 0x80
-        jz .w
-        mov di, buffer          ; devices: stop before ^Z
+        cmp byte [srcasc], 0
+        je .w
+        mov di, buffer          ; ASCII: stop before ^Z
         mov bx, cx
         mov al, 0x1A
         repne scasb
@@ -573,35 +981,92 @@ copyone:
         sub bx, cx
         dec bx
         mov cx, bx
-        jcxz .close
+        jcxz .ok
         jmp short .w
 .nz:    mov cx, bx
-.w:     mov bx, cx
-        mov dx, dstfcb
+.w:     mov dx, dstfcb
         DOS 0x28
         or al, al
         jnz .full
         cmp byte [last], 0
-        jne .close
-        jmp .l
-.close: test byte [srcfcb+24], 0x80
-        jnz .c
-        mov ax, [srcfcb+20]     ; keep the source date and time
-        mov [dstfcb+20], ax
-        mov ax, [srcfcb+22]
-        mov [dstfcb+22], ax
-.c:     mov dx, dstfcb
-        DOS 0x10
-        inc word [count]
-        clc
+        je .l
+.ok:    clc
         ret
 .full:  SAY m_space
         mov dx, dstfcb
         DOS 0x10
         mov dx, dstfcb
         DOS 0x13
+        mov byte [dstopen], 0
         mov byte [copyerr], 1
         stc
+        ret
+
+isself: test byte [srcfcb+24], 0x80
+        jnz .no
+        mov si, srcfcb
+        mov di, dstfcb
+        mov cx, 12
+        repe cmpsb
+        ret
+.no:    or sp, sp
+        ret
+rewind_dst:
+        mov word [dstfcb+14], 1
+        xor ax, ax
+        mov [dstfcb+33], ax
+        mov [dstfcb+35], ax
+        ret
+; put the write position at the end of the data already in dstfcb
+find_end:
+        cmp byte [srcasc], 0
+        jne .scan
+        mov ax, [dstfcb+16]
+        mov [dstfcb+33], ax
+        mov ax, [dstfcb+18]
+        mov [dstfcb+35], ax
+        ret
+.scan:  mov dx, buffer
+        DOS 0x1A
+        mov cx, BUFSIZE
+        mov dx, dstfcb
+        DOS 0x27
+        jcxz .r
+        mov di, buffer
+        mov bx, cx
+        mov al, 0x1A
+        repne scasb
+        jne .scan
+        inc cx                  ; bytes from the ^Z to the end of this block
+        sub [dstfcb+33], cx
+        sbb word [dstfcb+35], 0
+        mov dx, dstfcb          ; cut the file there
+        xor cx, cx
+        DOS 0x28
+.r:     ret
+
+; close the destination
+finish: mov al, [dstpat+E_MODE]
+        call isascii
+        jz .nz
+        mov dx, onechar
+        DOS 0x1A
+        mov byte [onechar], 0x1A
+        mov cx, 1
+        mov dx, dstfcb
+        DOS 0x28
+.nz:    cmp byte [concat], 0
+        jne .c
+        test byte [sdev], 0x80
+        jnz .c
+        mov ax, [sdate]         ; a plain copy keeps date and time
+        mov [dstfcb+20], ax
+        mov ax, [stime]
+        mov [dstfcb+22], ax
+.c:     mov dx, dstfcb
+        DOS 0x10
+        mov byte [dstopen], 0
+        inc word [count]
         ret
 
 ; --- batch files --------------------------------------------------
@@ -852,9 +1317,12 @@ loadexe:
         mov dx, execfcb
         DOS 0x27
         cmp cx, 28
-        jne badcmd
+        jne .exebad
         cmp word [buffer], 0x5A4D
-        jne badcmd
+        je .mz
+.exebad: SAY m_exebad
+        ret
+.mz:
         mov ax, [buffer+4]      ; pages -> paragraphs of load image
         mov cl, 5
         shl ax, cl
@@ -944,25 +1412,130 @@ loadexe:
         pop ds
         jmp far [cs:entry]
 
-; --- date prompt ---------------------------------------------------
+; --- DATE / TIME ---------------------------------------------------
+c_date: mov si, [tailptr]
+        call skip
+        cmp byte [si], 13
+        je .ask
+        call setdate_si
+        jnc .r
+        SAY m_baddate
+        jmp askdate
+.ask:   call showdate
+        jmp askdate
+.r:     ret
+c_time: mov si, [tailptr]
+        call skip
+        cmp byte [si], 13
+        je .ask
+        call settime_si
+        jnc .r
+        SAY m_badtime
+        jmp asktime
+.ask:   call showtime
+        jmp asktime
+.r:     ret
+
+showdate:
+        SAY m_curdate
+        DOS 0x2A
+        mov [year], cx
+        mov [md], dx
+        mov bl, al              ; weekday
+        xor bh, bh
+        mov si, bx
+        add si, bx
+        add si, bx
+        add si, weekdays
+        mov cx, 3
+        call putn
+        call space
+        mov al, [md+1]
+        call twosp
+        call dash
+        mov al, [md]
+        xor ah, ah
+        call two
+        call dash
+        mov ax, [year]
+        mov cl, 100
+        div cl
+        push ax
+        xor ah, ah
+        call two
+        pop ax
+        mov al, ah
+        xor ah, ah
+        call two
+        ret
 askdate:
-.again: SAY m_date
+.again: SAY m_newdate
+        call readarg
+        cmp byte [si], 13
+        je .r                   ; Enter keeps the date
+        call setdate_si
+        jnc .r
+        SAY m_baddate
+        jmp .again
+.r:     ret
+showtime:
+        SAY m_curtime
+        DOS 0x2C
+        mov [hm], cx
+        mov [md], dx
+        mov al, ch
+        call twosp
+        mov dl, ':'
+        DOS 2
+        mov al, [hm]
+        xor ah, ah
+        call two
+        mov dl, ':'
+        DOS 2
+        mov al, [md+1]
+        xor ah, ah
+        call two
+        mov dl, '.'
+        DOS 2
+        mov al, [md]
+        xor ah, ah
+        jmp two
+asktime:
+.again: SAY m_newtime
+        call readarg
+        cmp byte [si], 13
+        je .r
+        call settime_si
+        jnc .r
+        SAY m_badtime
+        jmp .again
+.r:     ret
+; read a line, SI = first non-blank
+readarg:
         mov dx, inbuf
         DOS 0x0A
         SAY m_crlf
         mov si, inbuf+2
+        jmp skip
+
+; set the date from "m-d-y" at SI. CF=1 invalid
+setdate_si:
         call number
-        jc .again
+        jc .bad
+        cmp ax, 255
+        ja .bad
         mov dh, al
         call sep
-        jc .again
+        jc .bad
         call number
-        jc .again
+        jc .bad
+        cmp ax, 255
+        ja .bad
         mov dl, al
         call sep
-        jc .again
+        jc .bad
         call number
-        jc .again
+        jc .bad
         cmp ax, 100
         jae .y
         add ax, 1900
@@ -970,12 +1543,62 @@ askdate:
         jae .y
         add ax, 100
 .y:     mov cx, ax
+        call skip
+        cmp byte [si], 13
+        jne .bad
         DOS 0x2B
         or al, al
-        jnz .again
+        jnz .bad
+        ret                     ; CF=0 after "or"
+.bad:   stc
         ret
+; "h[:m[:s[.c]]]"
+settime_si:
+        xor di, di              ; DI = minutes<<8 | hours is built in CX/DX
+        xor cx, cx
+        xor dx, dx
+        call field
+        jc .bad
+        mov ch, al
+        cmp byte [si], ':'
+        jne .set
+        inc si
+        call field
+        jc .bad
+        mov cl, al
+        cmp byte [si], ':'
+        jne .set
+        inc si
+        call field
+        jc .bad
+        mov dh, al
+        cmp byte [si], '.'
+        jne .set
+        inc si
+        call field
+        jc .bad
+        mov dl, al
+.set:   call skip
+        cmp byte [si], 13
+        jne .bad
+        DOS 0x2D
+        or al, al
+        jnz .bad
+        ret
+.bad:   stc
+        ret
+field:  push cx
+        push dx
+        call number
+        pop dx
+        pop cx
+        jc .r
+        cmp ax, 100
+        cmc
+.r:     ret
+
 number: xor bx, bx
-        mov cx, 0
+        xor cx, cx
 .l:     mov al, [si]
         sub al, '0'
         cmp al, 9
@@ -1017,6 +1640,14 @@ cmdtab: db 'DIR     '
         dw c_copy
         db 'ERASE   '
         dw c_erase
+        db 'DEL     '
+        dw c_erase
+        db 'REN     '
+        dw c_rename
+        db 'DATE    '
+        dw c_date
+        db 'TIME    '
+        dw c_time
         db 'RENAME  '
         dw c_rename
         db 'TYPE    '
@@ -1029,8 +1660,19 @@ cmdtab_end:
 exts:   db 'COMEXEBAT'
 exts_end:
 autoexec: db 0,'AUTOEXECBAT'
-m_banner: db 13,10,'HK-DOS Command 1.0',13,10,'$'
-m_date:   db 13,10,"Enter today's date (m-d-y): $"
+m_banner: db 13,10,'HK-DOS Command 1.1',13,10,'$'
+weekdays: db 'SunMonTueWedThuFriSat'
+m_curdate: db 'Current date is $'
+m_newdate: db 13,10,'Enter new date: $'
+m_baddate: db 13,10,'Invalid date$'
+m_curtime: db 13,10,'Current time is $'
+m_newtime: db 13,10,'Enter new time: $'
+m_badtime: db 13,10,'Invalid time$'
+m_switch: db 'Illegal switch',13,10,'$'
+m_missing: db 'Missing file name',13,10,'$'
+m_lost:   db 'Content of destination lost before copy',13,10,'$'
+m_create: db 'File creation error',13,10,'$'
+m_exebad: db 'Error in EXE file',13,10,'$'
 m_crlf:   db 13,10,'$'
 m_bad:    db 'Bad command or file name',13,10,'$'
 m_drive:  db 'Invalid drive specification',13,10,'$'
@@ -1065,6 +1707,11 @@ fcb1:     resb 37
 fcb2:     resb 37
 srcfcb:   resb 37
 dstfcb:   resb 37
+specfcb:  resb 37
+first:    resb 16
+dstpat:   resb 16
+ents:     resb 16*8
+argbuf:   resb 130
 batfcb:   resb 37
 dtabuf:   resb 64
 numbuf:   resb 12
@@ -1084,6 +1731,31 @@ dest:     resw 1
 startseg: resw 1
 entry:    resw 2
 hasdrv:   resb 1
+wide:     resb 1
+paged:    resb 1
+column:   resb 1
+rows:     resb 1
+nent:     resb 1
+nsrc:     resb 1
+mode:     resb 1
+curmode:  resb 1
+plus:     resb 1
+anyplus:  resb 1
+vflag:    resb 1
+hasdst:   resb 1
+concat:   resb 1
+dstopen:  resb 1
+existed:  resb 1
+selfsrc:  resb 1
+srcasc:   resb 1
+sdev:     resb 1
+idx:      resb 1
+sdate:    resw 1
+stime:    resw 1
+visit:    resw 1
+year:     resw 1
+md:       resw 1
+hm:       resw 1
 ok1:      resb 1
 ok2:      resb 1
 last:     resb 1

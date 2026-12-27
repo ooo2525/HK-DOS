@@ -33,14 +33,22 @@ disk_raw:
 .sw:    push cs
         pop es
         mov bx, bounce
-.chs:   mov ax, dx
+.chs:   mov [cs:d_lba], dx
+        mov ax, dx
         mov cl, 8
         div cl
-        mov ch, al
+        mov di, [cs:d_op]
+        and di, 3
+        xor dh, dh
+        cmp byte [cs:di+media], 0xFF
+        jne .one
+        mov dh, al
+        and dh, 1
+        shr al, 1
+.one:   mov ch, al
         mov cl, ah
         inc cl
         mov dl, [cs:d_op]       ; drive
-        xor dh, dh
         mov si, 3
 .try:   mov ah, [cs:d_op+1]
         mov al, 1
@@ -56,7 +64,15 @@ disk_raw:
         mov [cs:d_stat], al
         stc
         jmp short .out
-.ok:    cmp byte [cs:d_op+1], 3
+.ok:    cmp word [cs:d_lba], 1  ; FAT sector seen: note the media
+        jne .nm
+        mov al, [es:bx]
+        cmp al, 0xFE
+        jb .nm
+        mov di, [cs:d_op]
+        and di, 3
+        mov [cs:di+media], al
+.nm:    cmp byte [cs:d_op+1], 3
         jne .rd
         cmp byte [cs:verify], 0
         je .good
@@ -173,6 +189,27 @@ setdrv: mov [drive], al
 .r:     mov word [dirsec], 0xFFFF
         ret
 
+; geometry of the current drive, from its media byte
+setgeom:
+        push ax
+        push bx
+        mov bl, [drive]
+        xor bh, bh
+        mov al, 1               ; 160K
+        mov bx, [media+bx]
+        cmp bl, 0xFF
+        je .ds
+        mov byte [spc], al
+        mov word [maxclus], 314
+        mov word [ndir], 64
+        jmp short .r
+.ds:    mov byte [spc], 2
+        mov word [maxclus], 316
+        mov word [ndir], 112
+.r:     pop bx
+        pop ax
+        ret
+
 ; (re)read the FAT unless it has unwritten changes
 loadfat:
         push ax
@@ -187,7 +224,8 @@ loadfat:
         mov dx, FAT_LBA
         mov ah, 2
         call kdisk
-.r:     pop dx
+.r:     call setgeom
+        pop dx
         pop bx
         pop ax
         ret
@@ -198,7 +236,7 @@ needfat:
         cmp byte [fat_valid+bx], 0
         pop bx
         je loadfat
-        ret
+        jmp setgeom
 
 flushfat:
         push ax
@@ -280,8 +318,7 @@ fatset: push ax
 ; CF=1 unless 2<=AX<=NCLUS
 valid:  cmp ax, 2
         jb .r
-        cmp ax, NCLUS+1
-        cmc
+        cmp [maxclus], ax
 .r:     ret
 ; -> AX = new end-of-chain cluster, CF=1 disk full
 alloc:  push dx
@@ -292,7 +329,7 @@ alloc:  push dx
         pop ax
         jz .got
         inc ax
-        cmp ax, NCLUS
+        cmp ax, [maxclus]
         jbe .l
         pop dx
         stc
@@ -377,7 +414,7 @@ match:  push si
         ret
 
 ; search from index CX for DI. CF=1 none; else CX=index SI=entry
-find:   cmp cx, NDIR
+find:   cmp cx, [ndir]
         jae .none
         call dirget
         cmp byte [si], 0

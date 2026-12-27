@@ -180,6 +180,7 @@ f_close:                        ; 10
         test al, 0x40
         jnz .flush
         mov byte [attr], 6
+        call needfat
         xor cx, cx
         mov di, fname
         call find
@@ -208,6 +209,7 @@ f_close:                        ; 10
 f_srchfirst:                    ; 11
         call getfcb
         jc nomore
+        call loadfat
         call isdev
         jc .file
         push ax
@@ -219,7 +221,7 @@ f_srchfirst:                    ; 11
         rep movsb
         mov byte [devent+11], 0x40
         mov si, devent
-        mov cx, NDIR
+        mov cx, 112
         pop ax
         jmp short found
 .file:  xor cx, cx
@@ -254,7 +256,8 @@ f_srchnext:                     ; 12
         call getfcb
         jc nomore
         mov cx, [es:di+FCB_SIZE]
-        cmp cx, NDIR
+        call needfat
+        cmp cx, [ndir]
         jae nomore
         inc cx
         jmp srch
@@ -312,7 +315,7 @@ f_create:                       ; 16
         cmp byte [si], 0xE5
         je .fill
         inc cx
-        cmp cx, NDIR
+        cmp cx, [ndir]
         jb .f
         jmp fail
 .fill:  push ds
@@ -345,6 +348,7 @@ f_rename:                       ; 17
         lea si, [di+17]
         mov di, newpat
         call copyname
+        call loadfat
         mov byte [hit], 0xFF
         xor cx, cx
 .l:     mov di, fname
@@ -424,8 +428,10 @@ f_fatinfodl:                    ; 1C
         mov [es:bp+F_BX], ax
         mov [es:bp+F_DS], cs
         mov word [es:bp+F_CX], SECSIZ
-        mov word [es:bp+F_DX], NCLUS-1
-        mov al, 1
+        mov ax, [maxclus]
+        dec ax
+        mov [es:bp+F_DX], ax
+        mov al, [spc]
         ret
 
 ; --- record I/O -------------------------------------------------
@@ -604,10 +610,8 @@ xfer:   les di, [fcb]
 .l0:
 .l:     call chunk              ; BX=cluster index, SI=offset, CX=bytes
         jcxz .end
-        call cluster_at
+        call map_read
         jc .end
-        add ax, DATA_LBA-2
-        mov dx, ax
         cmp cx, SECSIZ
         jne .part
         les bx, [cur]
@@ -639,10 +643,8 @@ dowrite:
         or cx, cx
         jnz .w0
         jmp .end
-.w0:    call cluster_alloc
+.w0:    call map_write
         jc .end
-        add ax, DATA_LBA-2
-        mov dx, ax
         cmp cx, SECSIZ
         jne .part
         les bx, [cur]
@@ -698,6 +700,35 @@ dowrite:
         mov [es:di+FCB_SIZE+2], dx
         jmp .l
 .end:   jmp iodone
+
+; BX=sector index in file -> DX=LBA, CF=1 none / disk full
+map_read:
+        mov word [mapfn], cluster_at
+        jmp short mapsec
+map_write:
+        mov word [mapfn], cluster_alloc
+mapsec: push bx
+        mov byte [secoff], 0
+        cmp byte [spc], 2
+        jne .c
+        mov al, bl
+        and al, 1
+        mov [secoff], al
+        shr bx, 1
+.c:     call [mapfn]
+        jc .r
+        cmp byte [spc], 2
+        je .ds
+        add ax, 5
+        jmp short .d
+.ds:    shl ax, 1
+        add ax, 6
+        add al, [secoff]
+        adc ah, 0
+.d:     mov dx, ax
+        clc
+.r:     pop bx
+        ret
 
 ; next piece: BX=sector index in file, SI=offset, CX=bytes (0 = finished)
 chunk:  mov ax, [pos]
@@ -769,7 +800,13 @@ setsize:
         mov bx, ax              ; clusters wanted
         or dx, dx
         jnz .full
-        cmp bx, NCLUS-1
+        cmp byte [spc], 2
+        jne .s1
+        inc bx
+        shr bx, 1
+.s1:    mov ax, [maxclus]
+        dec ax
+        cmp bx, ax
         ja .full
         les di, [fcb]
         or bx, bx
@@ -955,6 +992,7 @@ f_filesize:                     ; 23
         call getfcb
         jc fail
         mov byte [attr], 6
+        call loadfat
         xor cx, cx
         mov di, fname
         call find

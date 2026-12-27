@@ -1,8 +1,8 @@
-; HK-DOS boot sector, 160K (40 tracks, 1 head, 8 sectors), no BPB
+; HK-DOS boot sector, 160K/320K (40 tracks, 8 sectors, 1 or 2 heads), no BPB
         cpu 8086
         org 0x7C00
 ROOT_LBA    equ 3               ; boot(1) + 2 FATs of 1 sector
-DATA_LBA    equ 7               ; + 4 root sectors (64 entries)
+; data starts at 7 (160K, 4 root sectors) or 10 (320K, 7 root sectors)
 KSEG        equ 0x0060
 ROOTBUF     equ 0x7E00
 SPT         equ 8
@@ -16,6 +16,15 @@ start:  cli
         mov ds, ax
         sti
         cld
+        mov ax, ROOTBUF >> 4
+        mov es, ax
+        mov ax, 1               ; first FAT sector: media byte
+        call read
+        cmp byte [ROOTBUF], 0xFF
+        jne .single
+        mov byte [heads], 2
+        mov byte [datalba], 10
+.single:
         mov ax, ROOTBUF >> 4
         mov es, ax
         mov ax, ROOT_LBA
@@ -41,7 +50,7 @@ start:  cli
         mov bp, ax
         mov ax, KSEG
         mov es, ax
-        mov ax, DATA_LBA
+        mov ax, [datalba]
 .next:  call read
         inc ax
         mov bx, es
@@ -54,13 +63,18 @@ start:  cli
 ; read sector AX to ES:0, drive 0
 read:   push ax
         mov cl, SPT
-        div cl                  ; al=track ah=sector-1
-        mov ch, al
+        div cl                  ; al=track*heads+head ah=sector-1
+        xor dx, dx              ; drive 0, head 0
+        cmp byte [heads], 2
+        jne .chs
+        mov dh, al
+        and dh, 1
+        shr al, 1
+.chs:   mov ch, al
         mov cl, ah
         inc cl
         mov di, 3
 .try:   xor bx, bx
-        xor dx, dx
         mov ax, 0x0201
         int 0x13
         jnc .ok
@@ -87,6 +101,8 @@ halt:   cli
         hlt
         jmp halt
 
+heads:  db 1
+datalba: dw 7
 kname:  db 'KERNEL  SYS'
 m_nok:  db 13,10,'Error: KERNEL.SYS is not the first file',13,10,0
 m_disk: db 13,10,'Disk read error',13,10,0
