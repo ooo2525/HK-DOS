@@ -3,10 +3,11 @@
         org 0x7C00
 ROOT_LBA    equ 3               ; boot(1) + 2 FATs of 1 sector
 DATA_LBA    equ 7               ; + 4 root sectors (64 entries)
-LOAD_SECS   equ 20
 KSEG        equ 0x0060
 ROOTBUF     equ 0x7E00
 SPT         equ 8
+; the kernel must end below the stack and this code (0000:7C00)
+MAX_SECS    equ (0x7C00 - KSEG*16) / 512 - 1
 
 start:  cli
         xor ax, ax
@@ -26,9 +27,20 @@ start:  cli
         mov cx, 11
         repe cmpsb
         jne nokern
+        ; sectors = (file size + 511) / 512, from the directory entry
+        cmp word [ROOTBUF+30], 0
+        jne badsize
+        mov ax, [ROOTBUF+28]
+        add ax, 511
+        jc badsize
+        mov cl, 9
+        shr ax, cl
+        jz badsize              ; empty file
+        cmp ax, MAX_SECS
+        ja badsize
+        mov bp, ax
         mov ax, KSEG
         mov es, ax
-        mov bp, LOAD_SECS
         mov ax, DATA_LBA
 .next:  call read
         inc ax
@@ -61,6 +73,8 @@ read:   push ax
 .ok:    pop ax
         ret
 
+badsize: mov si, m_size
+        jmp short fail
 nokern: mov si, m_nok
 fail:   lodsb
         or al, al
@@ -76,5 +90,6 @@ halt:   cli
 kname:  db 'KERNEL  SYS'
 m_nok:  db 13,10,'Error: KERNEL.SYS is not the first file',13,10,0
 m_disk: db 13,10,'Disk read error',13,10,0
+m_size: db 13,10,'Error: bad KERNEL.SYS size',13,10,0
         times 510-($-$$) db 0
         dw 0xAA55

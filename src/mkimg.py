@@ -10,7 +10,7 @@ for i, path in enumerate(files):
     data = open(path, 'rb').read()
     name, _, ext = os.path.basename(path).upper().partition('.')
     if i == 0:
-        assert (name, ext) == ('KERNEL', 'SYS') and len(data) <= 20 * 512, 'bad kernel'
+        assert (name, ext) == ('KERNEL', 'SYS') and 0 < len(data) <= 58 * 512, 'bad kernel'
     n = (len(data) + 511) // 512
     assert clus + n <= 315 and i < 64, 'disk full'
     first = clus if n else 0

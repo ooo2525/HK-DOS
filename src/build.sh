@@ -1,7 +1,8 @@
 #!/bin/sh
-# usage: ./build.sh COMMAND.COM [other files...]
+# usage: ./build.sh [other files...]
 set -e
 nasm -f bin boot.asm -o boot.bin
 nasm -f bin kernel.asm -o KERNEL.SYS
-python3 mkimg.py hkdos.img boot.bin KERNEL.SYS "$@"
-echo "KERNEL.SYS: $(wc -c < KERNEL.SYS) of 10240 bytes"
+nasm -f bin command.asm -o COMMAND.COM
+python3 mkimg.py hkdos.img boot.bin KERNEL.SYS COMMAND.COM "$@"
+echo "KERNEL.SYS: $(wc -c < KERNEL.SYS) bytes"
